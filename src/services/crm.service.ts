@@ -159,6 +159,7 @@ export const updateDealStatus = async (
                     tenantId,
                     dealId,
                     status: { not: 'REJECTED' },
+                    serviceOrder: { is: null },
                 },
                 include: {
                     items: {

@@ -2,6 +2,7 @@ import { RequestHandler } from "express";
 import { AppError } from "../errors/AppError";
 import * as QuoteService from "../services/quote.service";
 import {
+    convertQuoteSchema,
     createQuoteItemSchema,
     createQuoteSchema,
     dealIdParamSchema,
@@ -37,6 +38,21 @@ export const updateQuoteStatus: RequestHandler = async (req, res) => {
     const { status } = updateQuoteStatusSchema.parse(req.body);
     const quote = await QuoteService.updateQuoteStatus(tenantId, id, status);
     res.json({ success: true, data: quote });
+};
+
+export const convertQuoteToServiceOrder: RequestHandler = async (req, res) => {
+    if (!req.user) throw new AppError('Usuário não autenticado', 401);
+    const { tenantId, id: openedById } = req.user;
+
+    const { id } = quoteIdSchema.parse(req.params);
+    const payload = convertQuoteSchema.parse(req.body ?? {});
+    const serviceOrder = await QuoteService.convertQuoteToServiceOrder(
+        tenantId,
+        id,
+        openedById,
+        payload,
+    );
+    res.status(201).json({ success: true, data: serviceOrder });
 };
 
 export const addQuoteItem: RequestHandler = async (req, res) => {

@@ -6,6 +6,7 @@ const route = Router();
 route.post('/quotes', QuoteController.createQuote);
 route.get('/deals/:dealId/quotes', QuoteController.getQuotesByDeal);
 route.patch('/quotes/:id/status', QuoteController.updateQuoteStatus);
+route.post('/quotes/:id/convert-to-os', QuoteController.convertQuoteToServiceOrder);
 route.delete('/quotes/:id', QuoteController.deleteQuote);
 route.post('/quotes/:id/items', QuoteController.addQuoteItem);
 route.patch('/quotes/:quoteId/items/:itemId', QuoteController.updateQuoteItem);

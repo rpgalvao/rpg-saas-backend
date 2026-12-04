@@ -15,6 +15,8 @@ export const createServiceOrder = async (
     loggedUserId: string,
     tenantId: string
 ) => {
+    if (!data.equipmentId) throw new AppError('Equipamento não consta na base de dados', 404);
+
     // 1. Buscamos o equipamento validando o tenantId
     const equipment = await prisma.equipment.findFirst({
         where: { id: data.equipmentId, tenantId },
@@ -127,31 +129,27 @@ export const listAllServiceOrders = async (tenantId: string) => {
     return OSList;
 };
 
+const partForOrderView = (item: {
+    description: string | null;
+    itemType: string;
+    part: { id: string; name: string; sku: string | null } | null;
+}) => item.part ?? {
+    name: item.description?.trim() || (item.itemType === 'SERVICE' ? 'Serviço' : 'Item'),
+    sku: item.itemType === 'SERVICE' ? 'SERVIÇO' : null,
+};
+
 export const getServiceOrderById = async (id: string, tenantId: string) => {
     const serviceOrder = await prisma.serviceOrder.findFirst({
         where: { id, tenantId },
         include: {
             equipment: {
-                select: {
-                    serial_number: true,
-                    received_at: true,
-                    returned_at: true,
-                    status: true,
+                include: {
                     model: {
-                        select: { name: true }
+                        select: { id: true, name: true, brand: true }
                     }
                 }
             },
-            customer: {
-                select: {
-                    name: true,
-                    email: true,
-                    phone: true,
-                    city: true,
-                    state: true,
-                    address: true
-                }
-            },
+            customer: true,
             openedBy: { select: { name: true, email: true } },
             closedBy: { select: { name: true, email: true } },
             serviceOrderEvents: {
@@ -167,12 +165,9 @@ export const getServiceOrderById = async (id: string, tenantId: string) => {
             },
             images: { orderBy: { created_at: 'asc' } },
             parts_replaced: {
-                select: {
-                    id: true,
-                    quantity: true,
-                    unit_price: true,
+                include: {
                     part: {
-                        select: { name: true, sku: true }
+                        select: { id: true, name: true, sku: true }
                     }
                 }
             }
@@ -181,16 +176,142 @@ export const getServiceOrderById = async (id: string, tenantId: string) => {
 
     if (!serviceOrder) throw new AppError('Ordem de serviço não encontrada', 404);
 
-    const { serviceOrderEvents, ...osData } = serviceOrder as any;
+    const { serviceOrderEvents, parts_replaced, ...osData } = serviceOrder;
 
     return {
         ...osData,
+        equipment: osData.equipment,
+        customer: osData.customer,
+        parts_replaced: parts_replaced.map((item) => ({
+            ...item,
+            part: partForOrderView(item),
+        })),
         events: serviceOrderEvents,
-        images: osData.images?.map((img: any) => ({
+        images: osData.images?.map((img) => ({
             ...img,
             url: setFullURL(`/uploads/os_images/${img.url}`)
         }))
     };
+};
+
+const CLOSED_OS_STOCK_REASON = 'Peça consumida na finalização';
+
+const sumQuantitiesByPart = (entries: { partId: string; quantity: number; }[]) => {
+    const totals = new Map<string, number>();
+
+    for (const entry of entries) {
+        totals.set(entry.partId, (totals.get(entry.partId) ?? 0) + entry.quantity);
+    }
+
+    return totals;
+};
+
+const consumeServiceOrderStock = async (
+    tx: Prisma.TransactionClient,
+    serviceOrder: { id: string; number: number; quoteId: string | null; },
+    tenantId: string,
+    userId: string,
+) => {
+    const [items, movements] = await Promise.all([
+        tx.partReplaced.findMany({
+            where: { serviceOrderId: serviceOrder.id, partId: { not: null } },
+            select: { partId: true, quantity: true },
+        }),
+        tx.stockMovement.findMany({
+            where: { serviceOrderId: serviceOrder.id, type: 'OUT' },
+            select: { partId: true, quantity: true },
+        }),
+    ]);
+
+    const required = sumQuantitiesByPart(
+        items.flatMap((item) => item.partId ? [{ partId: item.partId, quantity: item.quantity }] : []),
+    );
+    const alreadyConsumed = sumQuantitiesByPart(movements);
+
+    for (const [partId, total] of required) {
+        const pending = total - (alreadyConsumed.get(partId) ?? 0);
+        if (pending <= 0) continue;
+
+        const part = await tx.part.findFirst({
+            where: { id: partId, tenantId },
+        });
+
+        if (!part) throw new AppError('Peça não encontrada', 404);
+
+        if (serviceOrder.quoteId) {
+            await tx.part.update({
+                where: { id: partId },
+                data: {
+                    current_stock: { decrement: pending },
+                    reservedQuantity: Math.max(0, part.reservedQuantity - pending),
+                },
+            });
+        } else {
+            await tx.part.update({
+                where: { id: partId },
+                data: {
+                    current_stock: { decrement: pending },
+                },
+            });
+        }
+
+        await tx.stockMovement.create({
+            data: {
+                partId,
+                type: 'OUT',
+                quantity: pending,
+                reason: `${CLOSED_OS_STOCK_REASON} da O.S. nº ${serviceOrder.number}`,
+                serviceOrderId: serviceOrder.id,
+                userId,
+            },
+        });
+    }
+};
+
+const releaseQuoteReservation = async (
+    tx: Prisma.TransactionClient,
+    serviceOrder: { id: string; quoteId: string | null; },
+    tenantId: string,
+) => {
+    if (!serviceOrder.quoteId) return;
+
+    const consumedOnClose = await tx.stockMovement.count({
+        where: {
+            serviceOrderId: serviceOrder.id,
+            type: 'OUT',
+            reason: { startsWith: CLOSED_OS_STOCK_REASON },
+        },
+    });
+
+    if (consumedOnClose > 0) return;
+
+    const items = await tx.quoteItem.findMany({
+        where: { quoteId: serviceOrder.quoteId, partId: { not: null } },
+        select: { partId: true, quantity: true },
+    });
+
+    const totals = sumQuantitiesByPart(
+        items.flatMap((item) =>
+            item.partId && Number.isInteger(item.quantity)
+                ? [{ partId: item.partId, quantity: item.quantity }]
+                : [],
+        ),
+    );
+
+    for (const [partId, quantity] of totals) {
+        const part = await tx.part.findFirst({
+            where: { id: partId, tenantId },
+        });
+
+        if (!part) continue;
+
+        await tx.part.update({
+            where: { id: part.id },
+            data: {
+                reservedQuantity: Math.max(0, part.reservedQuantity - quantity),
+            },
+        });
+    }
 };
 
 export type UpdateOSData = Prisma.ServiceOrderUncheckedUpdateInput & {
@@ -229,33 +350,43 @@ export const updateServiceOrder = async (
         }
     }
 
-    const queries = [];
-    let osDataToUpdate = { ...data };
+    const osDataToUpdate = { ...data };
+    const isClosing = data.status === 'FINALIZADA' || data.status === 'CANCELADA';
 
-    if (data.status === 'FINALIZADA' || data.status === 'CANCELADA') {
+    if (isClosing) {
         osDataToUpdate.closed_at = new Date();
         osDataToUpdate.closedById = loggedUserId;
-
-        const equipmentStatus = data.status === 'FINALIZADA' ? 'FINALIZADO' : 'OS_CANCELADA';
-
-        const equipmentUpdateQuery = prisma.equipment.update({
-            where: { id: serviceOrder.equipmentId, tenantId },
-            data: {
-                status: equipmentStatus,
-                returned_at: new Date()
-            }
-        });
-        queries.push(equipmentUpdateQuery);
     }
 
-    const updateOSQuery = prisma.serviceOrder.update({
-        where: { id, tenantId },
-        data: osDataToUpdate
-    });
-    queries.push(updateOSQuery);
+    return prisma.$transaction(async (tx) => {
+        if (isClosing && serviceOrder.equipmentId) {
+            await tx.equipment.update({
+                where: { id: serviceOrder.equipmentId, tenantId },
+                data: {
+                    status: data.status === 'FINALIZADA' ? 'FINALIZADO' : 'OS_CANCELADA',
+                    returned_at: new Date()
+                }
+            });
+        }
 
-    const result = await prisma.$transaction(queries);
-    return result[result.length - 1];
+        if (data.status === 'FINALIZADA' && serviceOrder.status !== 'FINALIZADA') {
+            await consumeServiceOrderStock(tx, serviceOrder, tenantId, loggedUserId);
+        }
+
+        if (
+            data.status === 'CANCELADA' &&
+            serviceOrder.quoteId &&
+            serviceOrder.status !== 'CANCELADA' &&
+            serviceOrder.status !== 'FINALIZADA'
+        ) {
+            await releaseQuoteReservation(tx, serviceOrder, tenantId);
+        }
+
+        return tx.serviceOrder.update({
+            where: { id, tenantId },
+            data: osDataToUpdate
+        });
+    });
 };
 
 export const cancelServiceOrder = async (
@@ -269,22 +400,32 @@ export const cancelServiceOrder = async (
     });
     if (!serviceOrder) throw new AppError('Ordem de serviço não encontrada', 404);
 
-    const cancelServiceQuery = prisma.serviceOrder.update({
-        where: { id, tenantId },
-        data: {
-            status: 'CANCELADA',
-            cancellation_reason: reason,
-            closed_at: new Date(),
-            closedById: loggedUserId
+    await prisma.$transaction(async (tx) => {
+        if (
+            serviceOrder.quoteId &&
+            serviceOrder.status !== 'CANCELADA' &&
+            serviceOrder.status !== 'FINALIZADA'
+        ) {
+            await releaseQuoteReservation(tx, serviceOrder, tenantId);
         }
-    });
 
-    const updateEquipmentQuery = prisma.equipment.update({
-        where: { id: serviceOrder.equipmentId, tenantId },
-        data: { status: 'OS_CANCELADA' }
-    });
+        if (serviceOrder.equipmentId) {
+            await tx.equipment.update({
+                where: { id: serviceOrder.equipmentId, tenantId },
+                data: { status: 'OS_CANCELADA' }
+            });
+        }
 
-    await prisma.$transaction([cancelServiceQuery, updateEquipmentQuery]);
+        await tx.serviceOrder.update({
+            where: { id, tenantId },
+            data: {
+                status: 'CANCELADA',
+                cancellation_reason: reason,
+                closed_at: new Date(),
+                closedById: loggedUserId
+            }
+        });
+    });
 
     return { message: 'Ordem de serviço cancelada' };
 };
@@ -304,34 +445,36 @@ export const reopenServiceOrder = async (
         throw new AppError('Esta ordem de serviço já está aberta', 400);
     }
 
-    const reopenServiceQuery = prisma.serviceOrder.update({
-        where: { id, tenantId },
-        data: {
-            status: 'ABERTA',
-            closed_at: null,
-            closedById: null,
-            cancellation_reason: null
-        }
-    });
+    await prisma.$transaction(async (tx) => {
+        await tx.serviceOrder.update({
+            where: { id, tenantId },
+            data: {
+                status: 'ABERTA',
+                closed_at: null,
+                closedById: null,
+                cancellation_reason: null
+            }
+        });
 
-    const updateEquipmentQuery = prisma.equipment.update({
-        where: { id: serviceOrder.equipmentId, tenantId },
-        data: {
-            status: 'REPARO',
-            returned_at: null
+        if (serviceOrder.equipmentId) {
+            await tx.equipment.update({
+                where: { id: serviceOrder.equipmentId, tenantId },
+                data: {
+                    status: 'REPARO',
+                    returned_at: null
+                }
+            });
         }
-    });
 
-    const eventLogQuery = prisma.serviceOrderEvent.create({
-        data: {
-            serviceOrderId: id,
-            userId: loggedUserId,
-            action: 'REABERTURA',
-            notes: reason
-        }
+        await tx.serviceOrderEvent.create({
+            data: {
+                serviceOrderId: id,
+                userId: loggedUserId,
+                action: 'REABERTURA',
+                notes: reason
+            }
+        });
     });
-
-    await prisma.$transaction([reopenServiceQuery, updateEquipmentQuery, eventLogQuery]);
 
     return { message: 'Ordem de serviço reaberta com sucesso' };
 };
@@ -393,8 +536,9 @@ export const addPartToServiceOrder = async (
     });
     if (!part) throw new AppError("Peça não encontrada no catálogo.", 404);
 
-    if (part.current_stock < quantity) {
-        throw new AppError(`Estoque insuficiente. Saldo atual da peça '${part.name}': ${part.current_stock} un.`, 400);
+    const availableStock = part.current_stock - part.reservedQuantity;
+    if (availableStock < quantity) {
+        throw new AppError(`Estoque insuficiente. Saldo disponível da peça '${part.name}': ${availableStock} un.`, 400);
     }
 
     const result = await prisma.$transaction([
@@ -554,8 +698,8 @@ export const generateServiceOrderPdf = async (id: string, tenantId?: string) => 
             serial_number: os.equipment?.serial_number
         },
         parts: os.parts_replaced.map((p: any) => ({
-            sku: p.part.sku || 'N/A',
-            name: p.part.name,
+            sku: p.part?.sku || (p.itemType === 'SERVICE' ? 'SERVIÇO' : 'N/A'),
+            name: p.part?.name || p.description || 'Item',
             quantity: p.quantity,
             unit_price: formatCurrency(Number(p.unit_price)),
             total_price: formatCurrency(Number(p.unit_price) * p.quantity)

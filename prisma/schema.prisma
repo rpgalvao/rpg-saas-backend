@@ -215,7 +215,8 @@ model Quote {
   customerId String
   customer   Customer @relation(fields: [customerId], references: [id])
 
-  items QuoteItem[]
+  items        QuoteItem[]
+  serviceOrder ServiceOrder?
 
   @@index([tenantId])
   @@index([dealId])
@@ -289,7 +290,7 @@ model ServiceOrder {
   id                   String             @id @default(uuid())
   number               Int
   customerId           String
-  equipmentId          String
+  equipmentId          String?
   type                 ServiceOrderType   @default(CORRETIVA)
   openedById           String
   closedById           String?
@@ -312,11 +313,14 @@ model ServiceOrder {
   tenantId String
   tenant   Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
 
+  quoteId String? @unique
+  quote   Quote?  @relation(fields: [quoteId], references: [id], onDelete: Restrict)
+
   checklist          ServiceOrderChecklist?
   parts_replaced     PartReplaced[]
   openedBy           User                   @relation("OpenedBy", fields: [openedById], references: [id])
   closedBy           User?                  @relation("ClosedBy", fields: [closedById], references: [id])
-  equipment          Equipment?             @relation(fields: [equipmentId], references: [id])
+  equipment          Equipment?             @relation(fields: [equipmentId], references: [id], onDelete: Restrict)
   customer           Customer               @relation(fields: [customerId], references: [id])
   stockMovements     StockMovement[]
   serviceOrderEvents ServiceOrderEvent[]
@@ -330,12 +334,14 @@ model ServiceOrder {
 model PartReplaced {
   id             String  @id @default(uuid())
   serviceOrderId String
-  partId         String
+  partId         String?
   quantity       Int     @default(1)
   unit_price     Decimal @db.Decimal(10, 2)
+  description    String?
+  itemType       String  @default("PRODUCT")
 
   service_order ServiceOrder @relation(fields: [serviceOrderId], references: [id], onDelete: Cascade)
-  part          Part         @relation(fields: [partId], references: [id])
+  part          Part?        @relation(fields: [partId], references: [id], onDelete: Restrict)
 
   @@map("parts_replaced")
 }

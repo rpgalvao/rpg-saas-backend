@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { AppError } from "../errors/AppError";
 import { Prisma } from "../generated/prisma/client";
 import { prisma } from "../libs/prisma";
@@ -80,6 +81,17 @@ const releasePartQuantity = async (
             reservedQuantity: { decrement: quantity },
         },
     });
+};
+
+const assertQuoteNotConverted = async (quoteId: string) => {
+    const serviceOrder = await prisma.serviceOrder.findFirst({
+        where: { quoteId },
+        select: { id: true },
+    });
+
+    if (serviceOrder) {
+        throw new AppError('Orçamento já convertido em ordem de serviço', 409);
+    }
 };
 
 export const releaseReservedParts = async (
@@ -297,6 +309,8 @@ export const updateQuoteStatus = async (
         throw new AppError('Orçamento não encontrado', 404);
     }
 
+    await assertQuoteNotConverted(quoteId);
+
     return prisma.$transaction(async (tx) => {
         const items = await tx.quoteItem.findMany({
             where: { quoteId },
@@ -351,6 +365,8 @@ export const addQuoteItem = async (
         throw new AppError('Orçamento não encontrado', 404);
     }
 
+    await assertQuoteNotConverted(quoteId);
+
     const totalPrice = item.quantity * item.unitPrice;
     const newTotalAmount = quote.totalAmount + totalPrice;
     const partId = linkedPartId(item);
@@ -396,6 +412,8 @@ export const updateQuoteItem = async (
     if (!item) {
         throw new AppError('Item do orçamento não encontrado', 404);
     }
+
+    await assertQuoteNotConverted(quoteId);
 
     const quantity = data.quantity ?? item.quantity;
     const unitPrice = data.unitPrice ?? item.unitPrice;
@@ -451,6 +469,8 @@ export const deleteQuoteItem = async (
         throw new AppError('Item do orçamento não encontrado', 404);
     }
 
+    await assertQuoteNotConverted(quoteId);
+
     return prisma.$transaction(async (tx) => {
         if (item.partId && item.quote.status !== 'REJECTED') {
             await releasePartQuantity(tx, item.partId, item.quantity);
@@ -477,6 +497,8 @@ export const deleteQuote = async (tenantId: string, quoteId: string) => {
     if (!quote) {
         throw new AppError('Orçamento não encontrado', 404);
     }
+
+    await assertQuoteNotConverted(quoteId);
 
     await prisma.$transaction(async (tx) => {
         if (quote.status !== 'REJECTED') {
@@ -515,4 +537,344 @@ export const deleteQuote = async (tenantId: string, quoteId: string) => {
             data: { estimatedValue: fallback?.totalAmount ?? 0 },
         });
     });
+};
+
+const DEFAULT_EQUIPMENT_NAME = 'Atendimento Geral / Sem Equipamento';
+
+export type ConvertQuoteEquipmentInput = {
+    name: string;
+    brand?: string;
+    model?: string;
+    serialNumber?: string;
+};
+
+export type ConvertQuoteToServiceOrderInput = {
+    equipmentId?: string;
+    newEquipment?: ConvertQuoteEquipmentInput;
+    problemDescription?: string;
+};
+
+const equipmentModelName = (input: ConvertQuoteEquipmentInput) => {
+    const name = input.name.trim();
+    const model = input.model?.trim();
+
+    if (!model || model.toLocaleLowerCase('pt-BR') === name.toLocaleLowerCase('pt-BR')) {
+        return name;
+    }
+
+    return `${name} ${model}`.trim();
+};
+
+const ensureEquipmentModel = async (
+    tx: Prisma.TransactionClient,
+    tenantId: string,
+    name: string,
+    brand?: string | null,
+) => {
+    const model = await tx.equipmentModel.upsert({
+        where: { name_tenantId: { name, tenantId } },
+        update: {},
+        create: {
+            name,
+            brand: brand?.trim() || null,
+            tenantId,
+        },
+        select: { id: true },
+    });
+
+    return model.id;
+};
+
+const attachCustomerEquipment = async (
+    tx: Prisma.TransactionClient,
+    tenantId: string,
+    customerId: string,
+    input: { modelName: string; brand?: string | null; serialNumber: string },
+) => {
+    const serialNumber = input.serialNumber.trim().toUpperCase();
+    const existing = await tx.equipment.findUnique({
+        where: {
+            serial_number_tenantId: {
+                serial_number: serialNumber,
+                tenantId,
+            },
+        },
+        select: { id: true, customerId: true },
+    });
+
+    if (existing) {
+        if (existing.customerId !== customerId) {
+            throw new AppError('Número de série já cadastrado no sistema', 400);
+        }
+
+        await tx.equipment.update({
+            where: { id: existing.id },
+            data: { status: 'REPARO', customerId },
+        });
+
+        return existing.id;
+    }
+
+    const modelId = await ensureEquipmentModel(tx, tenantId, input.modelName, input.brand);
+    const equipment = await tx.equipment.create({
+        data: {
+            serial_number: serialNumber,
+            modelId,
+            customerId,
+            tenantId,
+            status: 'REPARO',
+        },
+        select: { id: true },
+    });
+
+    return equipment.id;
+};
+
+const ensureDefaultEquipment = async (
+    tx: Prisma.TransactionClient,
+    tenantId: string,
+    customerId: string,
+) => {
+    const existing = await tx.equipment.findFirst({
+        where: {
+            tenantId,
+            customerId,
+            active: true,
+            model: { name: DEFAULT_EQUIPMENT_NAME },
+        },
+        select: { id: true },
+    });
+
+    if (existing) {
+        await tx.equipment.update({
+            where: { id: existing.id },
+            data: { status: 'REPARO' },
+        });
+
+        return existing.id;
+    }
+
+    const serialNumber = `SEM-${customerId.replace(/-/g, '').slice(0, 20).toUpperCase()}`;
+
+    return attachCustomerEquipment(tx, tenantId, customerId, {
+        modelName: DEFAULT_EQUIPMENT_NAME,
+        serialNumber,
+    });
+};
+
+type QuoteItemForOrder = {
+    type: string;
+    description: string;
+    quantity: number;
+    unitPrice: number;
+    totalPrice: number;
+    partId: string | null;
+};
+
+const toServiceOrderItem = (item: QuoteItemForOrder) => {
+    if (item.type !== 'SERVICE' && item.partId) {
+        if (!Number.isInteger(item.quantity)) {
+            throw new AppError('A quantidade da peça no orçamento deve ser inteira para gerar a ordem de serviço', 400);
+        }
+
+        return {
+            partId: item.partId,
+            quantity: item.quantity,
+            unit_price: item.unitPrice,
+            description: item.description,
+            itemType: 'PRODUCT' as const,
+        };
+    }
+
+    const wholeQuantity = Number.isInteger(item.quantity);
+
+    return {
+        quantity: wholeQuantity ? item.quantity : 1,
+        unit_price: wholeQuantity ? item.unitPrice : item.totalPrice,
+        description: item.description,
+        itemType: item.type === 'SERVICE' ? 'SERVICE' as const : 'PRODUCT' as const,
+    };
+};
+
+const presentReplacedPart = <T extends {
+    description: string | null;
+    itemType: string;
+    part: { name: string; sku: string | null } | null;
+}>(item: T) => ({
+    ...item,
+    part: item.part ?? {
+        name: item.description?.trim() || (item.itemType === 'SERVICE' ? 'Serviço' : 'Item'),
+        sku: item.itemType === 'SERVICE' ? 'SERVIÇO' : null,
+    },
+});
+
+export const convertQuoteToServiceOrder = async (
+    tenantId: string,
+    quoteId: string,
+    openedById: string,
+    payload: ConvertQuoteToServiceOrderInput = {},
+) => {
+    try {
+        return await prisma.$transaction(async (tx) => {
+            const quote = await tx.quote.findFirst({
+                where: { id: quoteId, tenantId },
+                include: {
+                    items: true,
+                    deal: { select: { id: true, title: true } },
+                    serviceOrder: { select: { id: true } },
+                },
+            });
+
+            if (!quote) {
+                throw new AppError('Orçamento não encontrado', 404);
+            }
+
+            if (quote.status !== 'APPROVED') {
+                throw new AppError('Apenas orçamentos aprovados podem ser convertidos em ordem de serviço', 400);
+            }
+
+            if (quote.serviceOrder) {
+                throw new AppError('Este orçamento já foi convertido em ordem de serviço', 409);
+            }
+
+            let resolvedEquipmentId: string;
+
+            if (payload.newEquipment) {
+                const serialNumber = payload.newEquipment.serialNumber?.trim()
+                    || `SN-${randomUUID().replace(/-/g, '').slice(0, 12).toUpperCase()}`;
+
+                resolvedEquipmentId = await attachCustomerEquipment(tx, tenantId, quote.customerId, {
+                    modelName: equipmentModelName(payload.newEquipment),
+                    brand: payload.newEquipment.brand,
+                    serialNumber,
+                });
+            } else if (payload.equipmentId) {
+                const equipment = await tx.equipment.findFirst({
+                    where: { id: payload.equipmentId, tenantId },
+                    select: { id: true, customerId: true },
+                });
+
+                if (!equipment) {
+                    throw new AppError('Equipamento não consta na base de dados', 404);
+                }
+
+                if (equipment.customerId !== quote.customerId) {
+                    throw new AppError('Esse equipamento não pertence a esse cliente', 403);
+                }
+
+                await tx.equipment.update({
+                    where: { id: equipment.id },
+                    data: { status: 'REPARO' },
+                });
+
+                resolvedEquipmentId = equipment.id;
+            } else {
+                resolvedEquipmentId = await ensureDefaultEquipment(tx, tenantId, quote.customerId);
+            }
+
+            const partLines = [];
+
+            for (const item of quote.items) {
+                const line = toServiceOrderItem(item);
+
+                if (line.partId) {
+                    const part = await tx.part.findFirst({
+                        where: { id: line.partId, tenantId },
+                        select: { id: true },
+                    });
+
+                    if (!part) {
+                        throw new AppError('Peça não encontrada', 404);
+                    }
+                }
+
+                partLines.push(line);
+            }
+
+            const lastOs = await tx.serviceOrder.findFirst({
+                where: { tenantId },
+                orderBy: { number: 'desc' },
+                select: { number: true },
+            });
+            const nextNumber = lastOs ? lastOs.number + 1 : 1;
+
+            const problemDescription = payload.problemDescription?.trim()
+                || [quote.deal.title.trim(), quote.notes?.trim()]
+                    .filter((value): value is string => Boolean(value))
+                    .join('\n\n')
+                || 'Ordem de serviço gerada a partir de orçamento';
+
+            const serviceOrder = await tx.serviceOrder.create({
+                data: {
+                    number: nextNumber,
+                    tenantId,
+                    customerId: quote.customerId,
+                    quoteId: quote.id,
+                    equipmentId: resolvedEquipmentId,
+                    openedById,
+                    type: 'CORRETIVA',
+                    problem_description: problemDescription,
+                    ...(partLines.length > 0
+                        ? { parts_replaced: { create: partLines } }
+                        : {}),
+                },
+                include: {
+                    equipment: {
+                        include: {
+                            model: {
+                                select: { id: true, name: true, brand: true },
+                            },
+                        },
+                    },
+                    customer: {
+                        select: {
+                            id: true,
+                            name: true,
+                            email: true,
+                            phone: true,
+                        },
+                    },
+                    parts_replaced: {
+                        include: {
+                            part: {
+                                select: { id: true, name: true, sku: true },
+                            },
+                        },
+                    },
+                    quote: {
+                        select: { id: true, status: true, totalAmount: true },
+                    },
+                },
+            });
+
+            await tx.deal.update({
+                where: { id: quote.dealId },
+                data: { status: 'WON', lostReason: null },
+            });
+
+            return {
+                ...serviceOrder,
+                parts_replaced: serviceOrder.parts_replaced.map(presentReplacedPart),
+            };
+        });
+    } catch (error) {
+        if (
+            error instanceof Prisma.PrismaClientKnownRequestError &&
+            error.code === 'P2002'
+        ) {
+            const target = Array.isArray(error.meta?.target)
+                ? error.meta.target.join(',')
+                : String(error.meta?.target ?? '');
+
+            if (target.includes('quoteId')) {
+                throw new AppError('Este orçamento já foi convertido em ordem de serviço', 409);
+            }
+
+            if (target.includes('serial_number')) {
+                throw new AppError('Número de série já cadastrado no sistema', 400);
+            }
+        }
+
+        throw error;
+    }
 };

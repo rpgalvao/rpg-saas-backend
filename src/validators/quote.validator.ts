@@ -32,6 +32,19 @@ export const quoteItemParamsSchema = z.object({
     itemId: z.uuid('ID do item inválido'),
 });
 
+const newEquipmentSchema = z.object({
+    name: z.string().trim().min(1, 'O nome do equipamento é obrigatório'),
+    brand: z.string().trim().min(1, 'A marca do equipamento é inválida').optional(),
+    model: z.string().trim().min(1, 'O modelo do equipamento é inválido').optional(),
+    serialNumber: z.string().trim().min(2, 'O número de série precisa ter pelo menos 2 caracteres').optional(),
+});
+
+export const convertQuoteSchema = z.object({
+    equipmentId: z.uuid('ID do equipamento inválido').optional(),
+    newEquipment: newEquipmentSchema.optional(),
+    problemDescription: z.string().trim().min(1, 'A descrição do problema é inválida').optional(),
+});
+
 export const updateQuoteStatusSchema = z.object({
     status: z.enum(['DRAFT', 'SENT', 'APPROVED', 'REJECTED'], {
         message: 'Status deve ser DRAFT, SENT, APPROVED ou REJECTED',
