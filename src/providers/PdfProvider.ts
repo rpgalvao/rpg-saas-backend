@@ -24,6 +24,17 @@ export class PdfProvider {
         }
     }
 
+    private launchBrowser() {
+        return puppeteer.launch({
+            executablePath: process.env.PUPPETEER_EXECUTABLE_PATH,
+            args: [
+                '--no-sandbox',
+                '--disable-setuid-sandbox',
+                '--disable-dev-shm-usage'
+            ]
+        });
+    }
+
     public async generatePdf({ templateName, data, fileName, width, height, margin }: GeneratePdfDTO): Promise<string> {
         try {
             const templatePath = path.resolve(this.templatesFolder, `${templateName}.hbs`);
@@ -38,14 +49,7 @@ export class PdfProvider {
 
             const filePath = path.resolve(this.destFolder, fileName);
 
-            const browser = await puppeteer.launch({
-                executablePath: process.env.PUPPETEER_EXECUTABLE_PATH,
-                args: [
-                    '--no-sandbox',
-                    '--disable-setuid-sandbox',
-                    '--disable-dev-shm-usage'
-                ]
-            });
+            const browser = await this.launchBrowser();
 
             const page = await browser.newPage();
             await page.setContent(htmlContent, { waitUntil: 'load' });
@@ -66,6 +70,31 @@ export class PdfProvider {
         } catch (error) {
             console.error('🚨 [PdfProvider] Erro ao gerar PDF:', error);
             throw new AppError('Não foi possível gerar o documento da Ordem de Serviço.', 500);
+        }
+    }
+
+    public async generatePdfBuffer(htmlContent: string): Promise<Buffer> {
+        let browser: Awaited<ReturnType<PdfProvider['launchBrowser']>> | undefined;
+
+        try {
+            browser = await this.launchBrowser();
+            const page = await browser.newPage();
+            await page.setContent(htmlContent, { waitUntil: 'load' });
+
+            const pdf = await page.pdf({
+                printBackground: true,
+                format: 'A4',
+                margin: { top: '20px', bottom: '20px', left: '20px', right: '20px' }
+            });
+
+            return Buffer.from(pdf);
+        } catch (error) {
+            console.error('🚨 [PdfProvider] Erro ao gerar PDF:', error);
+            throw new AppError('Não foi possível gerar o documento PDF.', 500);
+        } finally {
+            if (browser) {
+                await browser.close().catch(() => undefined);
+            }
         }
     }
 }

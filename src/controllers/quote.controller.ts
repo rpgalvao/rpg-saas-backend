@@ -30,6 +30,18 @@ export const getQuotesByDeal: RequestHandler = async (req, res) => {
     res.json({ success: true, data: quotes });
 };
 
+export const getQuotePdf: RequestHandler = async (req, res) => {
+    if (!req.user) throw new AppError('Usuário não autenticado', 401);
+    const { tenantId } = req.user;
+
+    const { id } = quoteIdSchema.parse(req.params);
+    const { buffer, fileName } = await QuoteService.generateQuotePdf(tenantId, id);
+
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `inline; filename="${fileName}"`);
+    res.send(buffer);
+};
+
 export const updateQuoteStatus: RequestHandler = async (req, res) => {
     if (!req.user) throw new AppError('Usuário não autenticado', 401);
     const { tenantId } = req.user;

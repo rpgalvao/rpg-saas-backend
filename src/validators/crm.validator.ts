@@ -17,8 +17,8 @@ export const moveDealSchema = z.object({
 });
 
 export const updateDealStatusSchema = z.object({
-    status: z.enum(['WON', 'LOST'], {
-        message: 'Status deve ser WON ou LOST',
+    status: z.enum(['WON', 'LOST', 'OPEN'], {
+        message: 'Status deve ser WON, LOST ou OPEN',
     }),
     lostReason: z.string().trim().min(1, 'Informe o motivo da perda').optional(),
 }).refine((data) => data.status !== 'LOST' || Boolean(data.lostReason), {

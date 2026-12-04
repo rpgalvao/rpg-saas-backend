@@ -16,6 +16,14 @@ export const getPipeline: RequestHandler = async (req, res) => {
     res.json({ success: true, data: pipeline });
 };
 
+export const getLostDeals: RequestHandler = async (req, res) => {
+    if (!req.user) throw new AppError('Usuário não autenticado', 401);
+    const { tenantId } = req.user;
+
+    const deals = await CrmService.getLostDeals(tenantId);
+    res.json({ success: true, data: deals });
+};
+
 export const createDeal: RequestHandler = async (req, res) => {
     if (!req.user) throw new AppError('Usuário não autenticado', 401);
     const { tenantId } = req.user;

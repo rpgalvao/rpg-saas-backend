@@ -60,6 +60,24 @@ export const getPipeline = async (tenantId: string) => {
     return getPipelineStages(tenantId);
 };
 
+const dealCustomerSelect = {
+    id: true,
+    name: true,
+    mobilePhone: true,
+    customerType: true,
+    leadSource: true,
+} as const;
+
+export const getLostDeals = async (tenantId: string) => {
+    return prisma.deal.findMany({
+        where: { tenantId, status: 'LOST' },
+        include: {
+            customer: { select: dealCustomerSelect },
+        },
+        orderBy: { updatedAt: 'desc' },
+    });
+};
+
 export const createDeal = async (tenantId: string, data: CreateDealData) => {
     const stage = await prisma.dealStage.findFirst({
         where: { id: data.stageId, tenantId },
@@ -141,7 +159,7 @@ export const moveDeal = async (tenantId: string, dealId: string, newStageId: str
 export const updateDealStatus = async (
     tenantId: string,
     dealId: string,
-    status: 'WON' | 'LOST',
+    status: 'WON' | 'LOST' | 'OPEN',
     lostReason?: string,
 ) => {
     const deal = await prisma.deal.findFirst({

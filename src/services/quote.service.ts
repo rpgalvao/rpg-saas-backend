@@ -2,6 +2,9 @@ import { randomUUID } from "node:crypto";
 import { AppError } from "../errors/AppError";
 import { Prisma } from "../generated/prisma/client";
 import { prisma } from "../libs/prisma";
+import { PdfProvider } from "../providers/PdfProvider";
+import { formatBRL } from "../utils/formatBRL";
+import { buildTenantHeaderHtml, escapeHtml } from "../utils/tenantPdfHeader";
 
 type QuoteItemInput = {
     type: 'PRODUCT' | 'SERVICE';
@@ -877,4 +880,224 @@ export const convertQuoteToServiceOrder = async (
 
         throw error;
     }
+};
+
+const QUOTE_STATUS_LABELS: Record<string, string> = {
+    DRAFT: 'Rascunho',
+    SENT: 'Enviado',
+    APPROVED: 'Aprovado',
+    REJECTED: 'Recusado',
+};
+
+const ITEM_TYPE_LABELS: Record<string, string> = {
+    PRODUCT: 'Peça',
+    SERVICE: 'Serviço',
+};
+
+const filledText = (value?: string | null) => {
+    const text = value?.trim();
+    return text ? text : null;
+};
+
+const formatDateBR = (date: Date) => {
+    const day = String(date.getUTCDate()).padStart(2, '0');
+    const month = String(date.getUTCMonth() + 1).padStart(2, '0');
+    const year = String(date.getUTCFullYear());
+    return `${day}/${month}/${year}`;
+};
+
+const formatQuantity = (value: unknown) => {
+    const num = Number(value || 0);
+    if (!Number.isFinite(num)) return '0';
+    if (Number.isInteger(num)) return String(num);
+    return num.toFixed(2).replace('.', ',');
+};
+
+const joinFilled = (parts: Array<string | null | undefined>, separator: string) =>
+    parts
+        .map((part) => part?.trim())
+        .filter((part): part is string => Boolean(part))
+        .join(separator);
+
+const detailLine = (label: string, value?: string | null, full = false) => {
+    const text = filledText(value);
+    if (!text) return '';
+    return `<p class="${full ? 'full' : ''}"><strong>${escapeHtml(label)}:</strong> ${escapeHtml(text)}</p>`;
+};
+
+const buildQuoteHtml = (quote: {
+    status: string;
+    validUntil: Date | null;
+    totalAmount: number;
+    notes: string | null;
+    tenant: {
+        name: string;
+        tradeName: string | null;
+        cnpj: string | null;
+        phone: string | null;
+        email: string | null;
+        address: string | null;
+        logo_url: string | null;
+    };
+    customer: {
+        name: string;
+        document: string | null;
+        phone: string | null;
+        mobilePhone: string | null;
+        email: string | null;
+        address: string | null;
+        number: string | null;
+        complement: string | null;
+        neighborhood: string | null;
+        city: string | null;
+        state: string | null;
+        zipcode: string | null;
+    };
+    deal: { title: string } | null;
+    items: Array<{
+        type: string;
+        description: string;
+        quantity: number;
+        unitPrice: number;
+        totalPrice: number;
+    }>;
+}) => {
+    const title = filledText(quote.deal?.title) || 'Orçamento';
+    const statusKey = QUOTE_STATUS_LABELS[quote.status] ? quote.status : 'DRAFT';
+    const statusLabel = QUOTE_STATUS_LABELS[statusKey];
+    const validity = quote.validUntil
+        ? `<p class="validity">Validade: ${formatDateBR(quote.validUntil)}</p>`
+        : '';
+
+    const address = joinFilled([
+        joinFilled([quote.customer.address, quote.customer.number, quote.customer.complement], ', '),
+        quote.customer.neighborhood,
+        joinFilled([quote.customer.city, quote.customer.state], '/'),
+        quote.customer.zipcode,
+    ], ' - ');
+
+    const customerDetails = [
+        detailLine('Nome', quote.customer.name, true),
+        detailLine('Documento', quote.customer.document),
+        detailLine('Telefone', quote.customer.phone),
+        detailLine('Celular', quote.customer.mobilePhone),
+        detailLine('E-mail', quote.customer.email),
+        detailLine('Endereço', address, true),
+    ].join('');
+
+    const itemRows = quote.items.length
+        ? quote.items.map((item) => `
+            <tr>
+                <td>${escapeHtml(ITEM_TYPE_LABELS[item.type] || item.type)}</td>
+                <td>${escapeHtml(item.description)}</td>
+                <td class="center">${formatQuantity(item.quantity)}</td>
+                <td class="right">${formatBRL(item.unitPrice)}</td>
+                <td class="right">${formatBRL(item.totalPrice)}</td>
+            </tr>
+        `).join('')
+        : `<tr><td colspan="5" class="empty">Nenhum item neste orçamento.</td></tr>`;
+
+    const notesText = filledText(quote.notes);
+    const notes = notesText
+        ? `<div class="section-title">OBSERVAÇÕES</div><div class="text-box notes">${escapeHtml(notesText)}</div>`
+        : '';
+
+    return `<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8" />
+    <title>Orçamento - ${escapeHtml(title)}</title>
+    <style>
+        body { font-family: Arial, Helvetica, sans-serif; font-size: 12px; color: #333; margin: 0; padding: 16px; }
+        .header { display: flex; justify-content: space-between; align-items: center; gap: 16px; border-bottom: 2px solid #225378; padding-bottom: 8px; margin-bottom: 16px; }
+        .header-brand { display: flex; align-items: center; gap: 12px; }
+        .header-title h2 { color: #225378; margin: 0; font-size: 16px; font-weight: 700; }
+        .header-info { text-align: right; font-size: 10px; color: #475569; line-height: 1.45; }
+        .quote-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; margin-bottom: 14px; }
+        .kicker { font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: #3796af; margin-bottom: 4px; }
+        h1 { margin: 0; font-size: 18px; color: #225378; }
+        .quote-top-side { text-align: right; }
+        .validity { margin: 8px 0 0; font-size: 11px; color: #475569; }
+        .badge { display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 10px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; }
+        .badge-DRAFT { background: #e2e8f0; color: #334155; }
+        .badge-SENT { background: #dbeafe; color: #1d4ed8; }
+        .badge-APPROVED { background: #dcfce7; color: #166534; }
+        .badge-REJECTED { background: #fee2e2; color: #991b1b; }
+        .section-title { background-color: #3796af; color: #f5f5f5; font-weight: 600; padding: 4px 6px; font-size: 11px; border: 1px solid #3796af; margin-top: 12px; border-radius: 4px 4px 0 0; }
+        .info-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 16px; border: 1px solid #70808f; border-top: none; padding: 8px 10px; margin-bottom: 8px; border-radius: 0 0 4px 4px; }
+        .info-grid p { margin: 0; }
+        .info-grid .full { grid-column: 1 / -1; }
+        table { width: 100%; border-collapse: collapse; margin-bottom: 8px; }
+        th, td { border: 1px solid #70808f; padding: 5px 6px; vertical-align: top; }
+        th { background: #f8fafc; text-align: left; font-size: 11px; }
+        td { font-size: 11px; }
+        .center { text-align: center; }
+        .right { text-align: right; white-space: nowrap; }
+        .empty { text-align: center; font-style: italic; color: #64748b; }
+        .text-box { border: 1px solid #70808f; border-top: none; padding: 8px 10px; border-radius: 0 0 4px 4px; margin-bottom: 8px; }
+        .notes { white-space: pre-wrap; }
+        .total-box { margin-top: 16px; margin-left: auto; width: 260px; background: #225378; color: #fff; border-radius: 6px; padding: 12px 16px; display: flex; justify-content: space-between; align-items: center; page-break-inside: avoid; }
+        .total-box span { font-size: 12px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
+        .total-box strong { font-size: 16px; }
+    </style>
+</head>
+<body>
+    ${buildTenantHeaderHtml(quote.tenant)}
+    <div class="quote-top">
+        <div>
+            <div class="kicker">Orçamento</div>
+            <h1>${escapeHtml(title)}</h1>
+        </div>
+        <div class="quote-top-side">
+            <span class="badge badge-${statusKey}">${escapeHtml(statusLabel)}</span>
+            ${validity}
+        </div>
+    </div>
+    <div class="section-title">DADOS DO CLIENTE</div>
+    <div class="info-grid">${customerDetails}</div>
+    <div class="section-title">ITENS</div>
+    <table>
+        <thead>
+            <tr>
+                <th style="width: 12%;">Tipo</th>
+                <th>Descrição</th>
+                <th style="width: 10%;" class="center">Qtd</th>
+                <th style="width: 16%;" class="right">Valor Unit.</th>
+                <th style="width: 16%;" class="right">Subtotal</th>
+            </tr>
+        </thead>
+        <tbody>${itemRows}</tbody>
+    </table>
+    ${notes}
+    <div class="total-box">
+        <span>Total</span>
+        <strong>${formatBRL(quote.totalAmount)}</strong>
+    </div>
+</body>
+</html>`;
+};
+
+export const generateQuotePdf = async (tenantId: string, quoteId: string) => {
+    const quote = await prisma.quote.findFirst({
+        where: { id: quoteId, tenantId },
+        include: {
+            tenant: true,
+            customer: true,
+            deal: true,
+            items: true,
+        },
+    });
+
+    if (!quote) {
+        throw new AppError('Orçamento não encontrado', 404);
+    }
+
+    const html = buildQuoteHtml(quote);
+    const pdfProvider = new PdfProvider();
+    const buffer = await pdfProvider.generatePdfBuffer(html);
+
+    return {
+        buffer,
+        fileName: `orcamento-${quote.id.slice(0, 8)}.pdf`,
+    };
 };

@@ -9,6 +9,8 @@ import { prisma } from "../libs/prisma";
 import { PdfProvider } from '../providers/PdfProvider';
 import { MailProvider } from '../providers/MailProvider';
 import { setFullURL } from "../utils/setFullUrl";
+import { formatBRL } from "../utils/formatBRL";
+import { buildTenantHeaderHtml } from "../utils/tenantPdfHeader";
 
 export const createServiceOrder = async (
     data: Omit<Prisma.ServiceOrderUncheckedCreateInput, 'openedById' | 'tenantId' | 'number'>, // Garantimos que o number não venha do payload
@@ -606,7 +608,7 @@ export const generateServiceOrderPdf = async (id: string, tenantId?: string) => 
             ...(tenantId ? { tenantId } : {})
         },
         include: {
-            tenant: true, // 🟢 Trazemos a empresa para pegar o nome
+            tenant: true,
             customer: true,
             equipment: { include: { model: true } },
             parts_replaced: { include: { part: true } },
@@ -656,26 +658,12 @@ export const generateServiceOrderPdf = async (id: string, tenantId?: string) => 
     const accommodation = Number(os.accommodation_cost);
     const grandTotal = partsTotal + labor + travel + accommodation;
 
-    const formatCurrency = (val: number) => val.toFixed(2).replace('.', ',');
-
-    const logoPath = path.resolve(process.cwd(), 'src', 'assets', 'logo_dwl.png');
-    let logoBase64 = '';
-
-    try {
-        const logoBuffer = fs.readFileSync(logoPath);
-        logoBase64 = `data:image/png;base64,${logoBuffer.toString('base64')}`;
-    } catch (err) {
-        // Logo genérica ou erro ignorado. Mais pra frente o Tenant pode ter sua própria logo.
-        console.warn('Logo padrão não encontrada na pasta assets.');
-    }
-
     const dateToPrint = os.closed_at ? new Date(os.closed_at) : new Date();
     const formattedClosingDate = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'long' }).format(dateToPrint);
+    const tenantHeaderHtml = buildTenantHeaderHtml(os.tenant ?? { name: 'Assistência Técnica' });
 
     const templateData = {
-        tenant: {
-            name: os.tenant?.name || 'Assistência Técnica'
-        },
+        tenantHeaderHtml,
         os: {
             number: os.number,
             type: os.type,
@@ -701,17 +689,16 @@ export const generateServiceOrderPdf = async (id: string, tenantId?: string) => 
             sku: p.part?.sku || (p.itemType === 'SERVICE' ? 'SERVIÇO' : 'N/A'),
             name: p.part?.name || p.description || 'Item',
             quantity: p.quantity,
-            unit_price: formatCurrency(Number(p.unit_price)),
-            total_price: formatCurrency(Number(p.unit_price) * p.quantity)
+            unit_price: formatBRL(p.unit_price),
+            total_price: formatBRL(Number(p.unit_price) * p.quantity)
         })),
         costs: {
-            parts_total: formatCurrency(partsTotal),
-            labor: formatCurrency(labor),
-            travel: formatCurrency(travel),
-            accommodation: formatCurrency(accommodation),
-            grand_total: formatCurrency(grandTotal)
+            parts_total: formatBRL(partsTotal),
+            labor: formatBRL(labor),
+            travel: formatBRL(travel),
+            accommodation: formatBRL(accommodation),
+            grand_total: formatBRL(grandTotal)
         },
-        logo_url: logoBase64,
         client_signature: os.client_signature,
         tech: {
             name: os.closedBy?.name || 'Técnico Responsável',
