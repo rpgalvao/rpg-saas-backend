@@ -250,7 +250,7 @@
 			</div>
 		{{/if}}
 
-		<div class="section-title">PEÇAS UTILIZADAS</div>
+		<div class="section-title">PEÇAS / MATERIAIS APLICADOS</div>
 		<table class="parts-table">
 			<thead>
 				<tr style="background-color: #F8FAFC;">
@@ -262,7 +262,7 @@
 				</tr>
 			</thead>
 			<tbody>
-				{{#each parts}}
+				{{#each productItems}}
 					<tr>
 						<td>{{this.sku}}</td>
 						<td>{{this.name}}</td>
@@ -271,7 +271,7 @@
 						<td style="text-align: right;">{{this.total_price}}</td>
 					</tr>
 				{{/each}}
-				{{#unless parts.length}}
+				{{#unless productItems.length}}
 					<tr>
 						<td
 							colspan="5"
@@ -283,6 +283,32 @@
 				{{/unless}}
 			</tbody>
 		</table>
+
+		{{#if hasServiceItems}}
+			<div class="section-title">SERVIÇOS EXECUTADOS</div>
+			<table class="parts-table">
+				<thead>
+					<tr style="background-color: #F8FAFC;">
+						<th>Código / SKU</th>
+						<th>Descrição</th>
+						<th style="text-align: center;">Qtde</th>
+						<th style="text-align: right;">Preço Unit.</th>
+						<th style="text-align: right;">Total</th>
+					</tr>
+				</thead>
+				<tbody>
+					{{#each serviceItems}}
+						<tr>
+							<td>{{this.sku}}</td>
+							<td>{{this.name}}</td>
+							<td style="text-align: center;">{{this.quantity}}</td>
+							<td style="text-align: right;">{{this.unit_price}}</td>
+							<td style="text-align: right;">{{this.total_price}}</td>
+						</tr>
+					{{/each}}
+				</tbody>
+			</table>
+		{{/if}}
 
 		<div class="bottom-section">
 			<!-- Lado Esquerdo: Garantia -->
@@ -301,11 +327,11 @@
 			<!-- Lado Direito: Financeiro -->
 			<table class="financial-summary">
 				<tr>
-					<th>Subtotal Peças:</th>
+					<th>Peças:</th>
 					<td style="text-align: right;">{{costs.parts_total}}</td>
 				</tr>
 				<tr>
-					<th>Mão de Obra:</th>
+					<th>Mão de Obra / Serviços:</th>
 					<td style="text-align: right;">{{costs.labor}}</td>
 				</tr>
 				<tr>
@@ -313,12 +339,12 @@
 					<td style="text-align: right;">{{costs.travel}}</td>
 				</tr>
 				<tr>
-					<th>Estadia:</th>
+					<th>Hospedagem:</th>
 					<td style="text-align: right;">{{costs.accommodation}}</td>
 				</tr>
 				<tr>
-					<th><strong style="font-size: 12px; color: #3796af;">TOTAL
-							DA O.S:</strong></th>
+					<th><strong style="font-size: 12px; color: #3796af;">Total
+							Geral:</strong></th>
 					<td style="text-align: right;"><strong
 							style="font-size: 12px; color: #3796af;"
 						>{{costs.grand_total}}</strong></td>

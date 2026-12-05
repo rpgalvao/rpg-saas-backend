@@ -2,6 +2,7 @@ import { RequestHandler } from "express";
 import { createUserSchema, getUserByIdSchema, updateUserSchema } from "../validators/user.validator";
 import * as UserService from "../services/user.service";
 import { AppError } from "../errors/AppError";
+import { hasAdminAccess } from "../utils/roles";
 import fs from "fs/promises";
 
 export const createUser: RequestHandler = async (req, res) => {
@@ -23,7 +24,7 @@ export const listUsers: RequestHandler = async (req, res) => {
 };
 
 export const toggleUserStatus: RequestHandler = async (req, res) => {
-    if (!req.user || req.user.role !== 'ADMIN') {
+    if (!req.user || !hasAdminAccess(req.user.role)) {
         throw new AppError('Acesso negado. Apenas administradores podem alterar o status.', 403);
     }
     const { tenantId } = req.user;
@@ -55,15 +56,15 @@ export const updateUser: RequestHandler = async (req, res, next) => {
         if (!loggedUser) throw new AppError('Usuário não autenticado', 401);
         const { tenantId } = loggedUser;
 
-        // Permite se for o próprio usuário editando seu perfil ou um ADMIN editando qualquer um
-        if (loggedUser.id !== id && loggedUser.role !== 'ADMIN') {
+        // Permite se for o próprio usuário editando seu perfil ou um ADMIN/SUPER_ADMIN editando qualquer um
+        if (loggedUser.id !== id && !hasAdminAccess(loggedUser.role)) {
             throw new AppError('Usuário não autorizado', 403);
         }
 
         const data = updateUserSchema.parse(req.body);
 
-        // Se não for ADMIN, impede alterar o nível de acesso por segurança
-        if (loggedUser.role !== 'ADMIN' && data.role) {
+        // Sem acesso administrativo, impede alterar o nível de acesso por segurança
+        if (!hasAdminAccess(loggedUser.role) && data.role) {
             throw new AppError('Apenas administradores podem alterar o nível de acesso', 403);
         }
 
@@ -83,7 +84,7 @@ export const updateUser: RequestHandler = async (req, res, next) => {
 };
 
 export const removeUser: RequestHandler = async (req, res) => {
-    if (!req.user || req.user.role !== 'ADMIN') {
+    if (!req.user || !hasAdminAccess(req.user.role)) {
         throw new AppError('Acesso negado. Apenas administradores podem desativar usuários.', 403);
     }
     const { tenantId } = req.user;

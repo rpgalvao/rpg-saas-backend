@@ -2,11 +2,12 @@ import { RequestHandler } from "express";
 import * as EquipmentModelService from "../services/equipmentModel.service";
 import { createEquipmentModelSchema, equipmentModelIdSchema } from "../validators/equipmentModel.validator";
 import { AppError } from "../errors/AppError";
+import { hasAdminAccess } from "../utils/roles";
 
 export const createEquipmentModel: RequestHandler = async (req, res) => {
-    // 🛡️ Proteção: Apenas ADMIN pode criar modelos no catálogo
+    // 🛡️ Proteção: ADMIN e SUPER_ADMIN podem criar modelos no catálogo
     if (!req.user) throw new AppError('Usuário não autenticado', 401);
-    if (req.user.role !== 'ADMIN') {
+    if (!hasAdminAccess(req.user.role)) {
         throw new AppError('Acesso negado. Apenas administradores podem cadastrar novos equipamentos.', 403);
     }
     const { tenantId } = req.user;
@@ -37,9 +38,9 @@ export const getEquipmentModelById: RequestHandler = async (req, res) => {
 };
 
 export const toggleEquipmentModelStatus: RequestHandler = async (req, res) => {
-    // 🛡️ Proteção: Apenas ADMIN pode desativar/reativar modelos
+    // 🛡️ Proteção: ADMIN e SUPER_ADMIN podem desativar/reativar modelos
     if (!req.user) throw new AppError('Usuário não autenticado', 401);
-    if (req.user.role !== 'ADMIN') {
+    if (!hasAdminAccess(req.user.role)) {
         throw new AppError('Acesso negado. Apenas administradores podem alterar o status dos modelos.', 403);
     }
     const { tenantId } = req.user;
@@ -51,9 +52,9 @@ export const toggleEquipmentModelStatus: RequestHandler = async (req, res) => {
 };
 
 export const updateEquipmentModel: RequestHandler = async (req, res) => {
-    // 🛡️ Proteção: Apenas ADMIN pode editar modelos
+    // 🛡️ Proteção: ADMIN e SUPER_ADMIN podem editar modelos
     if (!req.user) throw new AppError('Usuário não autenticado', 401);
-    if (req.user.role !== 'ADMIN') {
+    if (!hasAdminAccess(req.user.role)) {
         throw new AppError('Acesso negado. Apenas administradores podem editar o nome dos modelos.', 403);
     }
     const { tenantId } = req.user;

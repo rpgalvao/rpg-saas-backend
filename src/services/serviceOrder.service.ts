@@ -649,14 +649,33 @@ export const generateServiceOrderPdf = async (id: string, tenantId?: string) => 
         };
     }
 
-    const partsTotal = os.parts_replaced.reduce((acc: any, curr: any) => {
-        return acc + (Number(curr.unit_price) * curr.quantity);
-    }, 0);
+    const productItems = os.parts_replaced.filter((item) => item.itemType !== 'SERVICE');
+    const serviceItems = os.parts_replaced.filter((item) => item.itemType === 'SERVICE');
 
-    const labor = Number(os.labor_cost);
-    const travel = Number(os.travel_cost);
-    const accommodation = Number(os.accommodation_cost);
+    const lineTotal = (item: { unit_price: unknown; quantity: number }) =>
+        Number(item.unit_price) * item.quantity;
+
+    const partsTotal = productItems.reduce((acc, item) => acc + lineTotal(item), 0);
+    const servicesItemsTotal = serviceItems.reduce((acc, item) => acc + lineTotal(item), 0);
+
+    const labor = Number(os.labor_cost || 0) + servicesItemsTotal;
+    const travel = Number(os.travel_cost || 0);
+    const accommodation = Number(os.accommodation_cost || 0);
     const grandTotal = partsTotal + labor + travel + accommodation;
+
+    const presentPdfLine = (item: (typeof os.parts_replaced)[number]) => {
+        const isService = item.itemType === 'SERVICE';
+
+        return {
+            sku: isService ? 'SERVIÇO' : (item.part?.sku || 'N/A'),
+            name: isService
+                ? (item.description?.trim() || 'Serviço')
+                : (item.part?.name || item.description || 'Item'),
+            quantity: item.quantity,
+            unit_price: formatBRL(item.unit_price),
+            total_price: formatBRL(lineTotal(item)),
+        };
+    };
 
     const dateToPrint = os.closed_at ? new Date(os.closed_at) : new Date();
     const formattedClosingDate = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'long' }).format(dateToPrint);
@@ -685,13 +704,9 @@ export const generateServiceOrderPdf = async (id: string, tenantId?: string) => 
             model_name: os.equipment?.model.name,
             serial_number: os.equipment?.serial_number
         },
-        parts: os.parts_replaced.map((p: any) => ({
-            sku: p.part?.sku || (p.itemType === 'SERVICE' ? 'SERVIÇO' : 'N/A'),
-            name: p.part?.name || p.description || 'Item',
-            quantity: p.quantity,
-            unit_price: formatBRL(p.unit_price),
-            total_price: formatBRL(Number(p.unit_price) * p.quantity)
-        })),
+        productItems: productItems.map(presentPdfLine),
+        serviceItems: serviceItems.map(presentPdfLine),
+        hasServiceItems: serviceItems.length > 0,
         costs: {
             parts_total: formatBRL(partsTotal),
             labor: formatBRL(labor),

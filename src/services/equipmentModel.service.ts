@@ -1,29 +1,63 @@
 import { AppError } from "../errors/AppError";
+import { Prisma } from "../generated/prisma/client";
 import { prisma } from "../libs/prisma";
 
-export const createEquipmentModel = async (data: { name: string; brand?: string; }, tenantId: string) => {
-    const modelExists = await prisma.equipmentModel.findUnique({
+const DUPLICATE_EQUIPMENT_MODEL_MESSAGE = 'Já existe um modelo cadastrado com este nome e esta marca.';
+
+const normalizeEquipmentModelInput = (data: { name: string; brand?: string | null }) => ({
+    name: data.name.trim(),
+    brand: data.brand?.trim() || null,
+});
+
+const assertUniqueEquipmentModel = async (
+    tenantId: string,
+    name: string,
+    brand: string | null,
+    excludeId?: string,
+) => {
+    const existingModels = await prisma.equipmentModel.findMany({
         where: {
-            name_tenantId: {
-                name: data.name,
-                tenantId
-            }
-        }
+            tenantId,
+            ...(excludeId ? { id: { not: excludeId } } : {}),
+        },
+        select: { name: true, brand: true },
     });
 
-    if (modelExists) {
-        throw new AppError('Já existe um modelo de equipamento com este nome', 409);
+    const normalizedName = name.toLowerCase();
+    const normalizedBrand = (brand || '').toLowerCase();
+    const duplicated = existingModels.some((existing) =>
+        existing.name.toLowerCase() === normalizedName
+        && (existing.brand || '').toLowerCase() === normalizedBrand
+    );
+
+    if (duplicated) {
+        throw new AppError(DUPLICATE_EQUIPMENT_MODEL_MESSAGE, 409);
+    }
+};
+
+const rethrowEquipmentModelConflict = (error: unknown): never => {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        throw new AppError(DUPLICATE_EQUIPMENT_MODEL_MESSAGE, 409);
     }
 
-    const newModel = await prisma.equipmentModel.create({
-        data: {
-            name: data.name,
-            brand: data.brand,
-            tenantId
-        }
-    });
+    throw error;
+};
 
-    return newModel;
+export const createEquipmentModel = async (data: { name: string; brand?: string; }, tenantId: string) => {
+    const { name, brand } = normalizeEquipmentModelInput(data);
+    await assertUniqueEquipmentModel(tenantId, name, brand);
+
+    try {
+        return await prisma.equipmentModel.create({
+            data: {
+                name,
+                brand,
+                tenantId
+            }
+        });
+    } catch (error) {
+        rethrowEquipmentModelConflict(error);
+    }
 };
 
 export const listAllEquipmentModels = async (tenantId: string, includeInactive: boolean = false) => {
@@ -76,29 +110,18 @@ export const updateEquipmentModel = async (id: string, tenantId: string, data: {
         throw new AppError('Modelo de equipamento não encontrado', 404);
     }
 
-    // Se o nome estiver sendo alterado, verifica se não vai colidir com um existente no mesmo tenant
-    if (data.name && data.name !== modelExists.name) {
-        const nameConflict = await prisma.equipmentModel.findUnique({
-            where: {
-                name_tenantId: {
-                    name: data.name,
-                    tenantId
-                }
+    const { name, brand } = normalizeEquipmentModelInput(data);
+    await assertUniqueEquipmentModel(tenantId, name, brand, id);
+
+    try {
+        return await prisma.equipmentModel.update({
+            where: { id, tenantId },
+            data: {
+                name,
+                brand
             }
         });
-
-        if (nameConflict) {
-            throw new AppError('Já existe um modelo de equipamento com este nome', 409);
-        }
+    } catch (error) {
+        rethrowEquipmentModelConflict(error);
     }
-
-    const updatedModel = await prisma.equipmentModel.update({
-        where: { id, tenantId },
-        data: {
-            name: data.name,
-            brand: data.brand
-        }
-    });
-
-    return updatedModel;
 };

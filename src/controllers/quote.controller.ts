@@ -6,9 +6,11 @@ import {
     createQuoteItemSchema,
     createQuoteSchema,
     dealIdParamSchema,
+    listQuotesQuerySchema,
     quoteIdSchema,
     quoteItemParamsSchema,
     updateQuoteItemSchema,
+    updateQuoteSchema,
     updateQuoteStatusSchema,
 } from "../validators/quote.validator";
 
@@ -19,6 +21,15 @@ export const createQuote: RequestHandler = async (req, res) => {
     const data = createQuoteSchema.parse(req.body);
     const quote = await QuoteService.createQuote(tenantId, data);
     res.status(201).json({ success: true, data: quote });
+};
+
+export const listQuotes: RequestHandler = async (req, res) => {
+    if (!req.user) throw new AppError('Usuário não autenticado', 401);
+    const { tenantId } = req.user;
+
+    const filters = listQuotesQuerySchema.parse(req.query);
+    const quotes = await QuoteService.listQuotes(tenantId, filters);
+    res.json({ success: true, data: quotes });
 };
 
 export const getQuotesByDeal: RequestHandler = async (req, res) => {
@@ -40,6 +51,16 @@ export const getQuotePdf: RequestHandler = async (req, res) => {
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `inline; filename="${fileName}"`);
     res.send(buffer);
+};
+
+export const updateQuote: RequestHandler = async (req, res) => {
+    if (!req.user) throw new AppError('Usuário não autenticado', 401);
+    const { tenantId } = req.user;
+
+    const { id } = quoteIdSchema.parse(req.params);
+    const data = updateQuoteSchema.parse(req.body);
+    const quote = await QuoteService.updateQuote(tenantId, id, data);
+    res.json({ success: true, data: quote });
 };
 
 export const updateQuoteStatus: RequestHandler = async (req, res) => {

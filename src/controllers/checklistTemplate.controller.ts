@@ -2,11 +2,12 @@ import { RequestHandler } from "express";
 import * as ChecklistTemplateService from "../services/checklistTemplate.service";
 import { createChecklistTemplateSchema, checklistTemplateIdSchema, addChecklistQuestionSchema, questionIdSchema, updateChecklistTemplateSchema, updateChecklistQuestionSchema } from "../validators/checklistTemplate.validator";
 import { AppError } from "../errors/AppError";
+import { hasAdminAccess } from "../utils/roles";
 
 export const createTemplate: RequestHandler = async (req, res) => {
-    // 🛡️ Proteção: Apenas ADMIN cria templates
+    // 🛡️ Proteção: ADMIN e SUPER_ADMIN criam templates
     if (!req.user) throw new AppError('Usuário não autenticado', 401);
-    if (req.user.role !== 'ADMIN') {
+    if (!hasAdminAccess(req.user.role)) {
         throw new AppError('Acesso negado. Apenas administradores podem criar gabaritos de checklist.', 403);
     }
     const { tenantId } = req.user;
@@ -37,9 +38,9 @@ export const getTemplateById: RequestHandler = async (req, res) => {
 };
 
 export const addQuestionToTemplate: RequestHandler = async (req, res) => {
-    // 🛡️ Proteção: Apenas ADMIN adiciona perguntas
+    // 🛡️ Proteção: ADMIN e SUPER_ADMIN adicionam perguntas
     if (!req.user) throw new AppError('Usuário não autenticado', 401);
-    if (req.user.role !== 'ADMIN') {
+    if (!hasAdminAccess(req.user.role)) {
         throw new AppError('Acesso negado. Apenas administradores podem adicionar perguntas ao gabarito.', 403);
     }
     const { tenantId } = req.user;
@@ -53,7 +54,7 @@ export const addQuestionToTemplate: RequestHandler = async (req, res) => {
 };
 
 export const toggleTemplateStatus: RequestHandler = async (req, res) => {
-    if (!req.user || req.user.role !== 'ADMIN') {
+    if (!req.user || !hasAdminAccess(req.user.role)) {
         throw new AppError('Acesso negado. Apenas administradores podem desativar gabaritos.', 403);
     }
     const { tenantId } = req.user;
@@ -65,7 +66,7 @@ export const toggleTemplateStatus: RequestHandler = async (req, res) => {
 };
 
 export const deleteQuestion: RequestHandler = async (req, res) => {
-    if (!req.user || req.user.role !== 'ADMIN') {
+    if (!req.user || !hasAdminAccess(req.user.role)) {
         throw new AppError('Acesso negado. Apenas administradores podem remover perguntas.', 403);
     }
     const { tenantId } = req.user;
@@ -77,7 +78,7 @@ export const deleteQuestion: RequestHandler = async (req, res) => {
 };
 
 export const updateTemplate: RequestHandler = async (req, res) => {
-    if (!req.user || req.user.role !== 'ADMIN') throw new AppError('Acesso negado.', 403);
+    if (!req.user || !hasAdminAccess(req.user.role)) throw new AppError('Acesso negado.', 403);
     const { tenantId } = req.user;
 
     const { id } = checklistTemplateIdSchema.parse(req.params);
@@ -88,7 +89,7 @@ export const updateTemplate: RequestHandler = async (req, res) => {
 };
 
 export const updateQuestion: RequestHandler = async (req, res) => {
-    if (!req.user || req.user.role !== 'ADMIN') throw new AppError('Acesso negado.', 403);
+    if (!req.user || !hasAdminAccess(req.user.role)) throw new AppError('Acesso negado.', 403);
     const { tenantId } = req.user;
 
     const { questionId } = questionIdSchema.parse(req.params);

@@ -23,6 +23,19 @@ export const dealIdParamSchema = z.object({
     dealId: z.uuid('ID da oportunidade inválido'),
 });
 
+const emptyQueryToUndefined = (value: unknown) =>
+    typeof value === 'string' && value.trim() === '' ? undefined : value;
+
+export const listQuotesQuerySchema = z.object({
+    search: z.preprocess(emptyQueryToUndefined, z.string().trim().min(1).optional()),
+    status: z.preprocess(
+        emptyQueryToUndefined,
+        z.enum(['DRAFT', 'SENT', 'APPROVED', 'REJECTED', 'CONVERTED'], {
+            message: 'Status deve ser DRAFT, SENT, APPROVED, REJECTED ou CONVERTED',
+        }).optional(),
+    ),
+});
+
 export const quoteIdSchema = z.object({
     id: z.uuid('ID do orçamento inválido'),
 });
@@ -44,6 +57,17 @@ export const convertQuoteSchema = z.object({
     newEquipment: newEquipmentSchema.optional(),
     problemDescription: z.string().trim().min(1, 'A descrição do problema é inválida').optional(),
 });
+
+const isoDate = z.iso.date().transform((value) => new Date(`${value}T00:00:00.000Z`));
+const isoDateTime = z.iso.datetime({ offset: true, local: true }).transform((value) => new Date(value));
+
+export const updateQuoteSchema = z.object({
+    validUntil: z.union([isoDate, isoDateTime, z.null()]).optional(),
+    notes: z.string().nullable().optional(),
+}).refine(
+    (data) => data.validUntil !== undefined || data.notes !== undefined,
+    { message: 'Informe ao menos um campo para atualizar' },
+);
 
 export const updateQuoteStatusSchema = z.object({
     status: z.enum(['DRAFT', 'SENT', 'APPROVED', 'REJECTED'], {

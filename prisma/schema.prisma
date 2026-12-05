@@ -203,6 +203,7 @@ model Deal {
 // ==========================================
 model Quote {
   id          String    @id @default(uuid())
+  number      Int
   status      String    @default("DRAFT")
   validUntil  DateTime?
   totalAmount Float     @default(0)
@@ -218,6 +219,8 @@ model Quote {
   items        QuoteItem[]
   serviceOrder ServiceOrder?
 
+  // Garante que cada empresa tenha sua numeração sequencial única
+  @@unique([number, tenantId])
   @@index([tenantId])
   @@index([dealId])
   @@index([customerId])
@@ -258,8 +261,8 @@ model EquipmentModel {
   equipments Equipment[]
   checklists ChecklistTemplate[]
 
-  // Garante que o mesmo Tenant não cadastre dois modelos com o mesmo nome
-  @@unique([name, tenantId])
+  // Garante que o mesmo Tenant não cadastre dois modelos com o mesmo nome e marca
+  @@unique([name, brand, tenantId])
   @@map("equipment_models")
 }
 
